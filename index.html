@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111827">
+<link rel="manifest" href="manifest.json">
+<title>PickFast</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111827;background:#f3f4f6}
+*{box-sizing:border-box}body{margin:0}.app{max-width:720px;margin:auto;min-height:100vh;background:#f8fafc}
+header{position:sticky;top:0;z-index:5;background:#111827;color:white;padding:16px}
+h1{font-size:22px;margin:0}.sub{opacity:.75;font-size:12px;margin-top:4px}
+main{padding:14px}.card{background:white;border:1px solid #e5e7eb;border-radius:16px;padding:14px;margin-bottom:12px;box-shadow:0 2px 8px #00000008}
+button{border:0;border-radius:12px;padding:13px 15px;font-weight:700;font-size:15px;cursor:pointer}
+.primary{background:#111827;color:white;width:100%}.secondary{background:#e5e7eb;color:#111827}.danger{background:#fee2e2;color:#991b1b}
+input[type=file],input[type=text]{width:100%;padding:12px;border:1px solid #d1d5db;border-radius:10px;background:white}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.stat{font-size:24px;font-weight:800}.muted{color:#6b7280;font-size:13px}
+.progress{height:10px;background:#e5e7eb;border-radius:99px;overflow:hidden}.bar{height:100%;background:#16a34a;width:0}
+.item{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid #eee}.item:last-child{border:0}
+.dot{width:12px;height:12px;border-radius:50%;background:#ef4444;flex:none}.dot.ok{background:#16a34a}.itemname{font-weight:700;font-size:14px}.sku{font-size:12px;color:#6b7280}.qty{margin-left:auto;font-weight:800;white-space:nowrap}
+#scanner{position:relative;overflow:hidden;border-radius:16px;background:#000;display:none}video{width:100%;display:block;min-height:280px;object-fit:cover}.scanline{position:absolute;left:8%;right:8%;top:50%;height:2px;background:#fff}.result{padding:14px;border-radius:14px;margin-top:10px;font-weight:800}.okbox{background:#dcfce7;color:#166534}.badbox{background:#fee2e2;color:#991b1b}
+.small{font-size:12px}.row{display:flex;gap:8px;align-items:center}.row>*{flex:1}
+footer{padding:20px;text-align:center;color:#6b7280;font-size:11px}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<div class="app">
+<header><h1>📦 PickFast</h1><div class="sub">Picking con cámara · funciona en el teléfono</div></header>
+<main>
+<section id="home">
+<div class="card"><h2>Iniciar picking</h2><p class="muted">Carga una nota PDF o usa la nota de prueba #3806.</p>
+<div class="grid"><button class="primary" onclick="document.getElementById('pdf').click()">📄 Cargar PDF</button><button class="secondary" onclick="loadDemo()">▶ Probar #3806</button></div>
+<input id="pdf" type="file" accept="application/pdf" class="hidden">
+</div>
+<div class="card"><h3>Catálogo</h3><p class="muted">La app trae cargado el catálogo de la hoja LISTA BSALE. Puedes reemplazarlo por otro Excel.</p>
+<input id="xlsx" type="file" accept=".xlsx,.xls">
+</div>
+<div class="card"><b>Cómo funciona</b><p class="muted">1. Carga la nota · 2. Abre la cámara · 3. Escanea cada código · 4. La app valida producto y cantidad.</p></div>
+</section>
+
+<section id="pick" class="hidden">
+<div class="card">
+<div class="row"><div><b id="orderTitle">Nota</b><div class="muted" id="counts"></div></div><button class="secondary" onclick="goHome()">Salir</button></div>
+<div style="margin:12px 0" class="progress"><div id="bar" class="bar"></div></div>
+<button class="primary" onclick="startScanner()">📷 ESCANEAR CÓDIGO</button>
+<div id="scanner"><video id="video" playsinline></video><div class="scanline"></div></div>
+<div id="result"></div>
+<div class="row" style="margin-top:10px"><input id="manual" placeholder="o escribe/pega el código"><button class="secondary" onclick="manualScan()">Validar</button></div>
+</div>
+<div class="card"><h3>Productos</h3><div id="items"></div></div>
+</section>
+</main>
+<footer>PickFast · catálogo local en el navegador</footer>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs" type="module"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script>
+const state={catalog:[],order:null,stream:null,detector:null,scanTimer:null};
+const $=id=>document.getElementById(id);
+async function init(){
+  try{state.catalog=await (await fetch('catalog.json')).json()}catch(e){state.catalog=[]}
+  $('pdf').addEventListener('change',handlePDF);
+  $('xlsx').addEventListener('change',handleXLSX);
+}
+function loadDemo(){
+  fetch('demo_order.json').then(r=>r.json()).then(o=>{state.order=o;showPick()})
+}
+function showPick(){
+  $('home').classList.add('hidden'); $('pick').classList.remove('hidden');
+  $('orderTitle').textContent='Nota #'+state.order.number;
+  render();
+}
+function render(){
+  const total=state.order.items.reduce((a,x)=>a+x.qty,0);
+  const done=state.order.items.reduce((a,x)=>a+Math.min(x.scanned,x.qty),0);
+  $('counts').textContent=`${done} / ${total} unidades`;
+  $('bar').style.width=(total?done/total*100:0)+'%';
+  $('items').innerHTML=state.order.items.map(x=>`<div class="item"><span class="dot ${x.scanned>=x.qty?'ok':''}"></span><div><div class="itemname">${esc(x.name)}</div><div class="sku">SKU ${esc(x.sku)}</div></div><div class="qty">${Math.min(x.scanned,x.qty)} / ${x.qty}</div></div>`).join('');
+  if(done===total && total) $('result').innerHTML='<div class="result okbox">🎉 PICKING COMPLETADO</div>';
+}
+function esc(s){return String(s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
+function findByCode(code){
+  code=String(code).trim();
+  return state.catalog.find(x=>x.barcode===code) || state.catalog.find(x=>x.sku===code);
+}
+function validateCode(code){
+  const p=findByCode(code);
+  if(!p){$('result').innerHTML='<div class="result badbox">❌ Código no encontrado en el catálogo</div>';return}
+  const item=state.order.items.find(x=>x.sku===p.sku);
+  if(!item){$('result').innerHTML=`<div class="result badbox">❌ PRODUCTO INCORRECTO<br><span class="small">${esc(p.name)} · SKU ${esc(p.sku)}</span></div>`;return}
+  if(item.scanned>=item.qty){$('result').innerHTML='<div class="result badbox">⚠️ Cantidad ya completada para este producto</div>';return}
+  item.scanned++;
+  $('result').innerHTML=`<div class="result okbox">✅ CORRECTO<br><span class="small">${esc(item.name)} · ${item.scanned}/${item.qty}</span></div>`;
+  render();
+}
+function manualScan(){const v=$('manual').value.trim();if(v){validateCode(v);$('manual').value=''}}
+async function startScanner(){
+  if(!('BarcodeDetector' in window)){ $('result').innerHTML='<div class="result badbox">⚠️ Este navegador no expone BarcodeDetector. Usa Chrome/Android actualizado o valida el código manualmente.</div>'; return}
+  try{
+    state.detector=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e','code_128','itf','codabar']});
+    state.stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}}});
+    $('video').srcObject=state.stream; await $('video').play(); $('scanner').style.display='block';
+    scanLoop();
+  }catch(e){$('result').innerHTML='<div class="result badbox">No se pudo abrir la cámara. Revisa el permiso del navegador.</div>'}
+}
+async function scanLoop(){
+  if(!state.stream)return;
+  try{
+    const codes=await state.detector.detect($('video'));
+    if(codes.length){validateCode(codes[0].rawValue); stopScanner(); return}
+  }catch(e){}
+  state.scanTimer=requestAnimationFrame(scanLoop);
+}
+function stopScanner(){
+  if(state.scanTimer)cancelAnimationFrame(state.scanTimer);
+  if(state.stream){state.stream.getTracks().forEach(t=>t.stop());state.stream=null}
+  $('video').srcObject=null;$('scanner').style.display='none';
+}
+function goHome(){stopScanner();$('pick').classList.add('hidden');$('home').classList.remove('hidden')}
+async function handleXLSX(e){
+  const f=e.target.files[0]; if(!f)return;
+  const data=await f.arrayBuffer(); const wb=XLSX.read(data);
+  const ws=wb.Sheets['LISTA BSALE'] || wb.Sheets[wb.SheetNames[0]];
+  const rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
+  const h=rows[0].map(x=>String(x).trim().toLowerCase());
+  const bi=h.findIndex(x=>x.includes('código barras')||x.includes('codigo barras'));
+  const si=h.findIndex(x=>x==='sku');
+  const ni=h.findIndex(x=>x.includes('variante')||x.includes('producto')||x.includes('item'));
+  state.catalog=rows.slice(1).filter(r=>r[si]!==''&&r[si]!=null).map(r=>({sku:String(r[si]).trim(),barcode:String(r[bi]??'').trim(),name:String(r[ni]??'').trim()}));
+  alert('Catálogo actualizado: '+state.catalog.length+' productos');
+}
+async function handlePDF(e){
+  const file=e.target.files[0]; if(!file)return;
+  $('result').innerHTML='';
+  const pdfjs=await import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs';
+  const buf=await file.arrayBuffer(), pdf=await pdfjs.getDocument({data:buf}).promise;
+  let text='';
+  for(let i=1;i<=pdf.numPages;i++){const page=await pdf.getPage(i);const c=await page.getTextContent();text+=c.items.map(x=>x.str).join(' ')+'\\n'}
+  const items=parseOrderText(text);
+  if(!items.length){alert('No pude detectar productos. Puedes usar la nota #3806 de prueba o adaptar el formato de la nota.');return}
+  state.order={number:(text.match(/N[º°]?\\s*(\\d{3,})/)||[])[1]||'NUEVA',items};showPick();
+}
+function parseOrderText(text){
+  const out=[];
+  const re=/([A-Z0-9][A-Z0-9_-]{2,})\\s+(\\d+)\\s+(.+?)(?=\\s+\\$\\s*[\\d.]+,\\d{2}|\\n|$)/g;
+  let m; while((m=re.exec(text))){
+    const sku=m[1],qty=Number(m[2]),name=m[3].trim();
+    if(qty>0&&name.length>2)out.push({sku,qty,name,scanned:0});
+  }
+  return out;
+}
+init();
+</script>
+</body></html>
